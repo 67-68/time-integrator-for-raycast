@@ -1,14 +1,12 @@
 import { Form, ActionPanel, Action, showToast, Toast, showInFinder } from "@raycast/api";
-import { useState } from "react";
+import { useState, useEffect } from "react"; // 必须引入 useEffect
 import fs from "fs";
 import os from "os";
 import path from "path";
 
-// 1. 设置你的数据存放路径（焊死它，良医最爱）
 const LOG_FILE_PATH = path.join(os.homedir(), "Documents/ti_logs.json");
-const WORK_TYPE_FILE_PATH = "/Users/lennon/Projects/Time_Integrator/data/work_types.json"
+const WORK_TYPE_FILE_PATH = "/Users/lennon/Projects/Time_Integrator/data/work_types.json";
 
-// 定义每一条记录的“数据类”结构
 interface LogEntry {
   name: string;
   workType: string;
@@ -19,67 +17,78 @@ interface LogEntry {
 }
 
 export default function Command() {
-  // 这里的 useState 就像 Python 里的 self.variable，用来保存界面上的小状态
-  const [duration, setDuration] = useState<string>("50"); 
-  const [name,setName] = useState<string>();
-  const [workType, setWorkType] = useState<string>();
-  const workTypes = getWorkTypes()
-  let is_error = false
+  const [duration, setDuration] = useState<string>("50");
+  const [name, setName] = useState<string>("");
+  const [workType, setWorkType] = useState<string>("");
+  const [isRangeMode, setIsRangeMode] = useState<boolean>(false);
   
-  async function clearOutSpreadSheet(): Promise<void> {
-    setDuration("50")
-    setName("")
-    setWorkType("")
-  }
+  // 1. 修正：创建一个状态来存放下拉列表的数据
+  const [workTypesList, setWorkTypesList] = useState<Array<string>>([]);
 
-  // 当点击“提交”按钮时触发的函数
-  async function handleSubmit(values: { name: string; tags: Array<string>; duration: string; workType: string }) {
+  // 2. 修正：使用 useEffect 在组件加载时读取一次文件
+  useEffect(() => {
+    try {
+      if (fs.existsSync(WORK_TYPE_FILE_PATH)) {
+        const rawData = fs.readFileSync(WORK_TYPE_FILE_PATH, "utf-8");
+        const parsed = JSON.parse(rawData);
+        setWorkTypesList(parsed);
+      }
+    } catch (e) {
+      showToast({ style: Toast.Style.Failure, title: "读取配置失败" });
+    }
+  }, []);
+
+  async function handleSubmit(values: { name: string; tag: string; duration: string; workType: string,startH: string,startM: string,endH: string,endM: string}) {
     const mins = parseInt(values.duration);
-    
-    // 2. 核心硬核逻辑：小于 30 分钟不配叫深度工作
     const isDeepWork = mins >= 30;
 
     const newEntry: LogEntry = {
       name: values.name,
       workType: values.workType,
-      tags: (values.tags || []).map(tag => tag),
+      tags: [values.tag], // 修正：Dropdown 的 id 是 "tag"，所以取 values.tag
       duration: mins,
       isDeep: isDeepWork,
       timestamp: new Date().toISOString(),
     };
 
+    if (isRangeMode) {
+      // 逻辑：计算区间 (结束 - 开始)
+      const start = parseInt(values.startH || 0) * 60 + parseInt(values.startM || 0);
+      const end = parseInt(values.endH || 0) * 60 + parseInt(values.endM || 0);
+      finalDuration = end - start;
+
+      if (finalDuration <= 0) {
+        return showToast({ style: Toast.Style.Failure, title: "时间穿越了？", message: "结束时间必须晚于开始时间" });
+      }
+    } else {
+      finalDuration = parseInt(values.duration || 0);
+    }
+
     try {
-      // 3. 简单的文件读写逻辑
       let logs: LogEntry[] = [];
       if (fs.existsSync(LOG_FILE_PATH)) {
         const content = fs.readFileSync(LOG_FILE_PATH, "utf-8");
         logs = JSON.parse(content);
       }
-
       logs.push(newEntry);
       fs.writeFileSync(LOG_FILE_PATH, JSON.stringify(logs, null, 2));
 
-      // 4. 给用户一点反馈（Toast）
       await showToast({
         style: isDeepWork ? Toast.Style.Success : Toast.Style.Highlight,
         title: isDeepWork ? "✅ 深度工作已记录" : "🟡 浅薄记录已存",
-        message: `时长: ${mins} 分钟`,
       });
-      
+
+      // 3. 成功后直接清空，不需要 is_error 这种变量
+      setName("");
+      setWorkType("");
+      setDuration("50");
+
     } catch (error) {
       await showToast({ style: Toast.Style.Failure, title: "写入失败", message: String(error) });
-      is_error = true;
     }
-    
-    if (!is_error) {
-      clearOutSpreadSheet()
-    }
-
-
   }
 
   return (
-    // 这里就是 React 的“模板”，看起来很像 HTML
     <Form
       actions={
         <ActionPanel>
@@ -89,40 +98,41 @@ export default function Command() {
       }
     >
       <Form.Description text="记录你刚才的认知产出" />
+      <Form.TextField id="name" value={name} onChange={setName} title="行动名称" />
       
-      <Form.TextField 
-       id="name"
-       value={name}
-       onChange={setName}
-       title="行动名称" 
-       placeholder="写了什么代码？"
-      />
-      
-      <Form.Dropdown id="tag" title="任务标签" defaultValue="desk">
-        {workTypes.map(
-
-        )}
+      {/* 4. 修正：动态渲染列表 */}
+      <Form.Dropdown id="tag" title="任务标签">
+        {workTypesList.map((item) => (
+          <Form.Dropdown.Item key={item} value={item} title={item} />
+        ))}
       </Form.Dropdown>
-      <Form.TextField
-        id="workType" 
-        title="工作类型" 
-        value={workType}
-        onChange={setWorkType}
-        placeholder="深度的后端逻辑，还是浅薄的UI调试？" 
+
+      <Form.TextField id="workType" title="工作类型" value={workType} onChange={setWorkType} />
+      <Form.Checkbox
+        id="isRange"
+        label="使用具体时间区间"
+        value={isRangeMode}
+        onChange={setIsRangeMode}
       />
-      <Form.TextField
-        id="duration"
-        title="持续分钟"
-        value={duration}
-        onChange={setDuration}
-        placeholder="默认从上次至今"
-      />
+
+      <Form.Separator />
+
+      {/* 4. 条件渲染：像 Python 的 if-else 一样 */}
+      {isRangeMode ? (
+        // 区间模式：显示四个格子
+        <>
+          <Form.Description text="请输入开始和结束时间 (24小时制)" />
+          <Form.TextField id="startH" title="开始" placeholder="时 (14)" />
+          <Form.TextField id="startM" title="" placeholder="分 (30)" />
+          <Form.TextField id="endH" title="结束" placeholder="时 (15)" />
+          <Form.TextField id="endM" title="" placeholder="分 (20)" />
+        </>
+      ) : (
+        // 默认模式：只显示时长
+        <Form.TextField id="duration" title="持续分钟" defaultValue="50" placeholder="分钟" />
+      )}
+      
+      <Form.Separator />
     </Form>
   );
-}
-
-async function getWorkTypes(): Promise<Array<string>> {
-  const rawData = fs.readFileSync(WORK_TYPE_FILE_PATH,"utf-8")
-  const workTypes = await JSON.parse(rawData)
-  return workTypes
 }
